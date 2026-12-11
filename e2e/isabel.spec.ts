@@ -376,3 +376,33 @@ test('un fallo de voz conserva el consejo sin botón para repetirlo', async ({ p
   await expect(page.locator('#advice-text')).toHaveText(climate().recomendacion.texto!);
   await expect(isa.getByRole('button', { name: 'Escuchar consejo' })).toHaveCount(0);
 });
+
+for (const language of ['es', 'en'] as const) {
+  test(`Isa recupera el habla tras fallos de imagen en Chrome movil (${language})`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    let imageRequests = 0;
+    const imageName = language === 'en' ? 'isa-speech-en-v1-0.webp' : 'isa-speech-v1-0.webp';
+    await page.route(`**/${imageName}`, async (route) => {
+      imageRequests++;
+      if (imageRequests <= 2) {
+        // A successful HTTP response can still fail WebP decoding on the client.
+        await route.fulfill({ contentType: 'image/webp', body: 'incomplete image' });
+      } else {
+        await route.continue();
+      }
+    });
+    await page.route('**/api/v1/voz/', (route) =>
+      route.fulfill({ contentType: 'audio/wav', body: wav(12) }),
+    );
+    await page.goto('/');
+    if (language === 'en') await chooseLanguage(page, 'en');
+    await search(page, 'Cordoba');
+    const canvas = page.locator('app-isabel canvas');
+    await expect(canvas).toHaveAttribute('data-isa-speaking', 'true');
+    await expect.poll(() => canvas.getAttribute('data-isa-speech-blend')).toBe('1.000');
+    expect(imageRequests).toBeGreaterThanOrEqual(3);
+    const frame = await canvas.getAttribute('data-isa-speech-frame');
+    await expect.poll(() => canvas.getAttribute('data-isa-speech-frame')).not.toBe(frame);
+    await expect(canvas).toHaveAttribute('data-isa-speaking', 'true');
+  });
+}
