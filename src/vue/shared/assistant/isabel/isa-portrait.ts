@@ -32,7 +32,7 @@ export async function createIsaPortrait(host: HTMLElement) {
   let blinkTimer: ReturnType<typeof setTimeout> | undefined;
   const speechImages = new Map<number, HTMLImageElement>();
   const speechPending = new Set<number>();
-  const speechFailed = new Set<number>();
+  const speechFailed = new Map<number, { attempts: number; retryAt: number }>();
   let speechPage = 0;
   let speechPosition = SPEECH_START;
   let speechTime: number | undefined;
@@ -64,8 +64,11 @@ export async function createIsaPortrait(host: HTMLElement) {
   }
 
   function loadSpeechPage(index: number) {
-    if (destroyed || speechImages.has(index) || speechPending.has(index) || speechFailed.has(index))
-      return;
+    if (destroyed || speechImages.has(index) || speechPending.has(index)) return;
+    const failure = speechFailed.get(index);
+    // A transient mobile download/decode failure must not freeze the whole
+    // narration. Retry twice with backoff, never on every animation frame.
+    if (failure && (failure.attempts >= 3 || performance.now() < failure.retryAt)) return;
     speechPending.add(index);
     const generation = speechGeneration;
     const page = new Image();
@@ -81,7 +84,10 @@ export async function createIsaPortrait(host: HTMLElement) {
         }
       })
       .catch(() => {
-        if (generation === speechGeneration) speechFailed.add(index);
+        if (generation === speechGeneration) {
+          const attempts = (speechFailed.get(index)?.attempts ?? 0) + 1;
+          speechFailed.set(index, { attempts, retryAt: performance.now() + attempts * 500 });
+        }
       })
       .finally(() => {
         if (generation === speechGeneration) speechPending.delete(index);
@@ -282,6 +288,8 @@ export async function createIsaPortrait(host: HTMLElement) {
     if (!['isa-sleep', 'isa-awake', 'isa-right', 'isa-down'].includes(key)) return;
     if (speaking) key = 'isa-awake';
     reduced = immediate;
+    // Warm the first speech page while Isa is idle, before mobile audio starts.
+    if (!reduced) loadSpeechPage(0);
     if (immediate) {
       speechAmount = 0;
       speechStopping = false;
@@ -371,8 +379,7 @@ export async function createIsaPortrait(host: HTMLElement) {
       canvas.dataset['isaSpeaking'] = String(value);
       clearTimeout(blinkTimer);
       if (value) {
-        // A failed page is suppressed for this narration, not for the lifetime
-        // of the language. Retry once on the next playback; never on every RAF.
+        // A new narration gets a fresh retry budget.
         speechFailed.clear();
         motion.request('isa-awake', reduced);
         canvas.dataset['isaExpression'] = 'isa-awake';
